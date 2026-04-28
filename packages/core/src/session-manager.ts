@@ -12,7 +12,7 @@
  */
 
 import { statSync, existsSync, writeFileSync, mkdirSync, utimesSync, unlinkSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileOptions } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
@@ -92,6 +92,27 @@ import {
 } from "./agent-workspace-hooks.js";
 
 const execFileAsync = promisify(execFile);
+
+// Variant of execFileAsync that closes the child's stdin immediately after
+// spawn. opencode's CLI reads from stdin when it sees a pipe and hangs
+// waiting for input that never arrives — polling `opencode session list`
+// would otherwise orphan one process per call, leaking ~150MB each. Used
+// only for opencode invocations.
+const runOpencode = (
+  args: readonly string[],
+  options?: ExecFileOptions,
+): Promise<{ stdout: string; stderr: string }> =>
+  new Promise((resolve, reject) => {
+    const child = execFile("opencode", args as string[], options ?? {}, (err, stdout, stderr) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+    child?.stdin?.end();
+  });
+
 const OPENCODE_DISCOVERY_TIMEOUT_MS = 10_000;
 const OPENCODE_INTERACTIVE_DISCOVERY_TIMEOUT_MS = 10_000;
 
@@ -112,7 +133,7 @@ async function deleteOpenCodeSession(sessionId: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     try {
-      await execFileAsync("opencode", ["session", "delete", validatedSessionId], {
+      await runOpencode(["session", "delete", validatedSessionId], {
         timeout: 30_000,
       });
       return;
@@ -136,7 +157,7 @@ async function fetchOpenCodeSessionList(
   timeoutMs = OPENCODE_DISCOVERY_TIMEOUT_MS,
 ): Promise<OpenCodeSessionListEntry[]> {
   try {
-    const { stdout } = await execFileAsync("opencode", ["session", "list", "--format", "json"], {
+    const { stdout } = await runOpencode(["session", "list", "--format", "json"], {
       timeout: timeoutMs,
     });
     const parsed = safeJsonParse<unknown>(stdout);
